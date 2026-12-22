@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import type { Prisma, Task } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
 import { CreateTaskDto, UpdateTaskDto } from './dto/task.dto';
 import type { TaskPriority, TaskStatus } from './dto/task.dto';
 
@@ -17,75 +18,93 @@ export interface TaskRecord {
 
 @Injectable()
 export class TasksService {
-    // Penyimpanan sementara di memori (reset kalau server restart)
-    private readonly tasks: TaskRecord[] = [];
+    constructor(private readonly prisma: PrismaService) {}
 
-    findAll(userId: string): TaskRecord[] {
-        return this.tasks
-            .filter((task) => task.userId === userId)
-            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    private toTaskRecord(task: Task): TaskRecord {
+        return {
+            id: task.id,
+            userId: task.userId,
+            title: task.title,
+            description: task.description ?? undefined,
+            priority: task.priority,
+            status: task.status,
+            dueDate: task.dueDate ?? undefined,
+            createdAt: task.createdAt.toISOString(),
+            updatedAt: task.updatedAt.toISOString(),
+        };
     }
 
-    findOne(userId: string, id: string): TaskRecord {
-        const task = this.tasks.find(
-            (item) => item.id === id && item.userId === userId,
-        );
+    async findAll(userId: string): Promise<TaskRecord[]> {
+        const tasks = await this.prisma.task.findMany({
+            where: { userId },
+            orderBy: { createdAt: 'desc' },
+        });
+        return tasks.map((task) => this.toTaskRecord(task));
+    }
+
+    async findOne(userId: string, id: string): Promise<TaskRecord> {
+        const task = await this.prisma.task.findFirst({
+            where: { id, userId },
+        });
         if (!task) {
             throw new NotFoundException('Tugas tidak ditemukan');
         }
-        return task;
+        return this.toTaskRecord(task);
     }
 
-    create(userId: string, dto: CreateTaskDto): TaskRecord {
-        const now = new Date().toISOString();
-        const task: TaskRecord = {
-            id: randomUUID(),
-            userId,
-            title: dto.title.trim(),
-            description: dto.description?.trim() || undefined,
-            priority: dto.priority ?? 'MEDIUM',
-            status: dto.status ?? 'TODO',
-            dueDate: dto.dueDate,
-            createdAt: now,
-            updatedAt: now,
-        };
-
-        this.tasks.push(task);
-        return task;
+    async create(userId: string, dto: CreateTaskDto): Promise<TaskRecord> {
+        const task = await this.prisma.task.create({
+            data: {
+                userId,
+                title: dto.title.trim(),
+                description: dto.description?.trim() || null,
+                priority: dto.priority ?? 'MEDIUM',
+                status: dto.status ?? 'TODO',
+                dueDate: dto.dueDate ?? null,
+            },
+        });
+        return this.toTaskRecord(task);
     }
 
-    update(userId: string, id: string, dto: UpdateTaskDto): TaskRecord {
-        const task = this.findOne(userId, id);
+    async update(
+        userId: string,
+        id: string,
+        dto: UpdateTaskDto,
+    ): Promise<TaskRecord> {
+        await this.findOne(userId, id);
 
+        const data: Prisma.TaskUpdateInput = {};
         if (dto.title !== undefined) {
-            task.title = dto.title.trim();
+            data.title = dto.title.trim();
         }
         if (dto.description !== undefined) {
-            task.description = dto.description.trim() || undefined;
+            data.description = dto.description.trim() || null;
         }
         if (dto.priority !== undefined) {
-            task.priority = dto.priority;
+            data.priority = dto.priority;
         }
         if (dto.status !== undefined) {
-            task.status = dto.status;
+            data.status = dto.status;
         }
         if (dto.dueDate !== undefined) {
-            task.dueDate = dto.dueDate;
+            data.dueDate = dto.dueDate;
         }
 
-        task.updatedAt = new Date().toISOString();
-        return task;
+        const updated = await this.prisma.task.update({
+            where: { id },
+            data,
+        });
+        return this.toTaskRecord(updated);
     }
 
-    remove(userId: string, id: string): { deleted: true; id: string } {
-        const index = this.tasks.findIndex(
-            (item) => item.id === id && item.userId === userId,
-        );
-        if (index === -1) {
+    async remove(userId: string, id: string): Promise<{ deleted: true; id: string }> {
+        const result = await this.prisma.task.deleteMany({
+            where: { id, userId },
+        });
+        if (result.count === 0) {
             throw new NotFoundException('Tugas tidak ditemukan');
         }
 
-        this.tasks.splice(index, 1);
         return { deleted: true, id };
     }
 }

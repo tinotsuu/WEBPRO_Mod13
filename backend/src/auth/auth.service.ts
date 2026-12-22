@@ -1,10 +1,13 @@
 import {
     ConflictException,
     Injectable,
+    Logger,
+    OnModuleInit,
     UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'crypto';
+import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import type { JwtPayload } from './jwt-auth.guard';
 
@@ -16,18 +19,31 @@ interface UserRecord {
 }
 
 @Injectable()
-export class AuthService {
-    // Penyimpanan sementara di memori (data baru akan reset kalau server restart)
-    private readonly users: UserRecord[] = [];
+export class AuthService implements OnModuleInit {
+    private readonly logger = new Logger(AuthService.name);
 
-    constructor(private readonly jwtService: JwtService) {
-        // Akun demo otomatis biar langsung bisa login tanpa daftar ulang
-        this.users.push({
-            id: randomUUID(),
-            name: 'Mahasiswa Demo',
-            email: 'demo@example.com',
-            passwordHash: this.hashPassword('123456'),
-        });
+    constructor(
+        private readonly jwtService: JwtService,
+        private readonly prisma: PrismaService,
+    ) {}
+
+    async onModuleInit(): Promise<void> {
+        // Akun demo otomatis (idempoten) biar langsung bisa login tanpa daftar ulang
+        try {
+            await this.prisma.user.upsert({
+                where: { email: 'demo@example.com' },
+                update: {},
+                create: {
+                    name: 'Mahasiswa Demo',
+                    email: 'demo@example.com',
+                    passwordHash: this.hashPassword('123456'),
+                },
+            });
+        } catch (error) {
+            this.logger.warn(
+                `Lewati seeding akun demo saat startup: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
     }
 
     private hashPassword(password: string): string {
@@ -65,25 +81,30 @@ export class AuthService {
 
     async register(dto: RegisterDto) {
         const normalizedEmail = dto.email.trim().toLowerCase();
-        const exists = this.users.some((u) => u.email === normalizedEmail);
+        const exists = await this.prisma.user.findUnique({
+            where: { email: normalizedEmail },
+            select: { id: true },
+        });
         if (exists) {
             throw new ConflictException('Email sudah terdaftar');
         }
 
-        const user: UserRecord = {
-            id: randomUUID(),
-            name: dto.name.trim(),
-            email: normalizedEmail,
-            passwordHash: this.hashPassword(dto.password),
-        };
+        const user = await this.prisma.user.create({
+            data: {
+                name: dto.name.trim(),
+                email: normalizedEmail,
+                passwordHash: this.hashPassword(dto.password),
+            },
+        });
 
-        this.users.push(user);
         return this.signUser(user);
     }
 
     async login(dto: LoginDto) {
         const normalizedEmail = dto.email.trim().toLowerCase();
-        const user = this.users.find((u) => u.email === normalizedEmail);
+        const user = await this.prisma.user.findUnique({
+            where: { email: normalizedEmail },
+        });
         if (!user || !this.verifyPassword(dto.password, user.passwordHash)) {
             throw new UnauthorizedException('Email atau password salah');
         }
