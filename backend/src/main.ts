@@ -1,30 +1,18 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import helmet from 'helmet';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  app.use(helmet());
 
-  const allowedOrigins = (
-    process.env.FRONTEND_URL ?? 'http://localhost:5173'
-  )
-    .split(',')
-    .map((url) => url.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+  const corsOrigin = process.env.CORS_ORIGIN?.split(',').map((o) => o.trim());
+  app.enableCors({ origin: corsOrigin ?? 'http://localhost:5173' });
 
-  app.enableCors({
-    origin: allowedOrigins,
-  });
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
-
-  const port = Number(process.env.PORT ?? 3000);
-  await app.listen(port, '0.0.0.0');
+  const port = process.env.PORT ?? 3001;
+  await app.listen(port);
 }
 bootstrap();
